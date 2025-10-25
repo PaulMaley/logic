@@ -3,35 +3,106 @@ module NatDeduct where
 {-
  - Implementation of natural deduction as described in 
  - David, Nour, Rafalli "Introduction  la logique
+ - 
+ - Replace proposition by Atom and introduce variables
+ - and relations
  -}
 
 import qualified Data.Set as Set
 
+-- A Relation has a name and arity
+data Relation = R String Int deriving (Eq, Ord)
+--instance Eq  Relation where 
+--  (==) (R n1 a1) (R n2 a2) = n1 == n2 && a1 == a2
+   
+-- A function has a name and an arity
+data Function = F String Int deriving (Eq, Ord)
+--instance Eq  Function where 
+--  (==) (F n1 a1) (F n2 a2) = n1 == n2 && a1 == a2
+
+-- A Variable is a name
+data Variable = V String deriving (Eq, Ord, Show)
+
+-- A Term is a variable or (eventually) an applied function
+data Term = Var Variable
+          | FunT Function [Term]
+          deriving (Eq, Ord)
+--instance Eq Term where
+--  (==) (Var )
+
 type Ident = Char
-data Formula = P Ident
+data Formula = Atom Relation [Term]
+             | P Ident
              | Absurd
              | And Formula Formula 
              | Or Formula Formula 
              | Not Formula 
              | Ifthen Formula Formula 
+-- Quantifiers
+             | Forall Variable Formula
+             | Exists Variable Formula
              deriving (Ord)
 
+{- Implement show -}
+show_complex name ts =
+  let n = length ts
+      args = name : (map show ts)
+      seps = "(" : (replicate (n-1) ",") ++ [")"]
+  in 
+    concat $ map (\(a,b)->a++b) $ zip args seps 
+
+instance Show Term where
+  show (Var (V name)) = name 
+  show (FunT (F name _) ts) = show_complex name ts
+
 instance Show Formula where
+  show (Atom (R name _) ts) = show_complex name ts
   show (P c) = [c]
   show Absurd = "Absurd"
-  show (And p q) = concat ["(",show(p),"&",show(q),")"]
-  show (Or p q) = concat ["(",show(p),"v",show(q),")"]
+  show (And p q) = concat ["(",show(p)," & ",show(q),")"]
+  show (Or p q) = concat ["(",show(p)," v ",show(q),")"]
   show (Not p) = concat ["~",show(p)]
-  show (Ifthen p q) = concat ["(",show(p),"->",show(q),")"]
+  show (Ifthen p q) = concat ["(",show(p)," -> ",show(q),")"]
+  show (Forall (V name) f) = concat ["ForAll ", name, ".", show f]
+  show (Exists (V name) f) = concat ["Exists ", name, ".", show f]
 
+-- Can this be just derived ?
 instance Eq Formula where
+  (==) (Atom (R n1 _) ts1) (Atom (R n2 _) ts2) 
+         = n1 == n2 && ts1 == ts2
   (==) (P a) (P b) = a==b
   (==) Absurd Absurd = True
   (==) (And a b) (And c d) = a==c && b==d 
   (==) (Or a b) (Or c d) = a==c && b==d 
   (==) (Not a) (Not b) = a==b
   (==) (Ifthen a b) (Ifthen c d) = a==c && b==d 
+-- Quantifiers : Alpha equivalence .....
+-- same free variables in same position, but alpha equiv
+-- of tied variables ... 
   (==) _ _ = False 
+
+{-
+ - Identifying free variables
+ -}
+class Variables a where
+  free :: a -> Set.Set Variable 
+
+instance Variables Term where
+  free (Var v) = Set.singleton v
+  free (FunT _ ts) = 
+    foldr (Set.union . free) Set.empty ts 
+
+instance Variables Formula where
+  free (Atom _ ts) = 
+    foldr (Set.union . free) Set.empty ts 
+  free Absurd = Set.empty
+  free (And p q) = Set.union (free p) (free q)
+  free (Or p q) = Set.union (free p) (free q)
+  free (Not p) = free p
+  free (Ifthen p q) = Set.union (free p) (free q)
+-- Quantifiers : Does ForAll z P(x) give {z,x} or just {x} ?
+  free (Forall v f) = Set.delete v (free f) 
+  free (Exists v f) = Set.delete v (free f) 
 
 -- Use of Set to avoid multiple occurences of a formulas
 data Sequent = S (Set.Set Formula) Formula
@@ -64,6 +135,13 @@ instance Show Theorem where
   show  = show . getTheorem
 
 {-
+ - Creation of theorems for testing 
+ - Obviously dangerous .. flag fake theorems ?
+ -}
+cheat :: [Formula] -> Formula -> Theorem
+cheat fs f = Theorem (S (Set.fromList fs) f)
+
+{-
  - Rules : Generate Theorems from Theorems 
  -         use of elem vs Set.member ?
  -}
@@ -79,10 +157,7 @@ axiom s = let conc = conclusion s
 
 
 {-
- - WARNING : What about adding a formula that is 
- - already there ? If we have multiple occurences 
- - of a formula, discharging will not be correct.
- - The formula will still be in the context !! 
+ -
  -}
 monot :: Theorem -> Formula -> Theorem
 monot t f = let S cont conc = getTheorem t
@@ -229,6 +304,78 @@ absurd_c t f =
                              error "Formula not in context"
                   otherwise -> error "Formula is not a negation"
       otherwise -> error "Conclusion is not absurdity"
+
+{-
+ - Rules for insertion and elimination of quantifiers
+ - Requires substitution
+ - subst substitues a term for a variable in both Terms 
+ - and Formulas
+ - We also require renaming of bound variables to avoid
+ - capture
+ -}
+
+forall_i :: Theorem -> Variable -> Theorem
+forall_i t v = 
+  let (S cont conc) = getTheorem t
+  in 
+    -- v cannot be free in any formula of cont 
+    if any ((elem v) . free) cont then
+      error "Variable is free in context"
+    else
+      Theorem (S cont (Forall v conc))
+
+{-
+ - Substitution for Terms and Atomic formulas
+ - Reminder : Variable is (V String)
+ -}
+class Sub a where  
+  subst :: a -> (Variable, Term) -> a
+
+instance Sub Term where
+  subst (FunT ft ts) (v,t) = 
+    FunT ft (map (flip subst (v,t)) ts)
+  subst (Var v') (v,t) = if v' /= v then (Var v') else t  
+
+instance Sub Formula where
+  subst (Atom rt ts) (v,t) = 
+    Atom rt  (map (flip subst (v,t)) ts)
+  subst (P c) (v,t) = (P c) 
+  subst Absurd (v,t) = Absurd
+  subst (And p q) (v,t) = 
+    And (subst p (v,t)) (subst q (v,t))
+  subst (Or p q) (v,t) = 
+    Or (subst p (v,t)) (subst q (v,t))
+  subst (Not p) (v,t) = Not (subst p (v,t))
+  subst (Ifthen p q) (v,t) = 
+    Ifthen (subst p (v,t)) (subst q (v,t))
+-- Quantifiers : only substitut variable if it is free
+  subst (Forall (V name) f) ((V v),t) 
+    | v == name = error "Cannot substitute quantifier variable"
+    | elem (V name) (free t) = error "Formula requires renaming"
+    | otherwise = Forall (V name) (subst f ((V v),t))   
+  subst (Exists (V name) f) ((V v),t) 
+    | v == name = error "Cannot substitute quantifier variable"
+    | elem (V name) (free t) = error "Formula requires renaming"
+    | otherwise = Exists (V name) (subst f ((V v),t))   
+
+-- WARNING : Incomplete implementation : avoid capture
+-- renaming not implemented : using a term which would 
+-- result in capture throws an error
+forall_e :: Theorem -> Term -> Theorem
+forall_e th t = 
+  let S cont conc = getTheorem th 
+      vars = free t
+  in 
+    case conc of 
+      (Forall v f) -> if elem v vars then
+                        error "Quantifier variable is free in t"
+                      else 
+                        Theorem (S cont (subst f (v,t)))
+      otherwise -> error "Not a universally qualified formula"
+
+
+
+
 
 
 -- Original implementation

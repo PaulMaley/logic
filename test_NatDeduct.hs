@@ -59,3 +59,38 @@ t101 = axiom (sequent [a,na] na)
 t102 = axiom (sequent [a,na] a)
 
 t103 = not_e t101 t102 
+
+{-
+ -
+ -}
+
+x = V "x" 
+tx = Var x
+y = V "y"
+ty = Var y
+
+tp = Atom (R "P" 2) [tx]
+tq = Atom (R "Q" 1) [tx,ty]
+
+tfa = Forall y (Ifthen tp tq) 
+
+z = V "z"
+tz = Var z
+
+tfake = cheat [tp] (Ifthen tp tq)
+-- This works
+tfake_z = forall_i tfake z
+-- This works
+tfake_y = forall_i tfake y
+-- This doesn't 
+tfake_x = forall_i tfake x
+
+-- Test substitution 
+f = F "f" 2
+h = F "h" 1
+
+tf1 = FunT f [tx,ty]
+tfh = FunT f [tx,FunT h [tx]]
+
+
+
